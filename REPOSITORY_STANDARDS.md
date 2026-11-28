@@ -197,6 +197,16 @@ workflow has run once. Check the latest release when writing the `uses:` line:
 gh api repos/actions/checkout/releases/latest --jq .tag_name
 ```
 
+### CLA bot allowlist
+
+Organization owners maintain `CLA_BOT_ALLOWLIST` in the [organization Actions variables](https://github.com/organizations/openwatersio/settings/variables/actions). Scope it to the repositories enrolled in the Open Waters CLA App. Their workflows read `vars.CLA_BOT_ALLOWLIST` directly. Use this name only at the organization level because repository and environment variables with the same name can override it. [GitHub variable precedence](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
+
+Use a comma-separated list and add bot identities by exact login or co-author email. Record the entry added or removed and the reason in the related issue or change record, then rerun an affected CLA check and verify its result. Edits to the list take effect on subsequent CLA runs without a workflow PR.
+
+Repository scope controls which workflows receive the value. Treat the list as public configuration because Actions variables can appear unmasked in workflow output. Keep credentials in Actions secrets. [GitHub Actions variables](https://docs.github.com/en/actions/concepts/workflows-and-actions/variables)
+
+GitHub documents organization audit events for creating, updating, and removing Actions variables. Filter the audit log for `org.create_actions_variable`, `org.update_actions_variable`, or `org.remove_actions_variable` and look for the `CLA_BOT_ALLOWLIST` key. The event fields identify who made the change and when. Use the related change record for the entry and reason because the documented event fields omit the old and new values. [GitHub organization audit events](https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization)
+
 ### Node toolchains
 
 For Node-only repositories and Node-only jobs within mixed repositories, use `actions/setup-node` with `node-version-file` pointing at a committed mise configuration. This requires setup-node v7.1.0 or newer. Keep the Node version used for ordinary CI and local development in `mise.toml`:
