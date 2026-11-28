@@ -20,4 +20,5 @@ description: Open Waters house rules for writing code comments — when to comme
 - Link tickets/issues for TODOs: `// TODO(#123): ...`. Use FIXME only for known-broken code.
 - Before commenting, try renaming/extracting so the code explains itself.
 - When editing existing code, delete comments the change makes stale or redundant.
+- Never count what we ship, such as features, stations, gates or records: the next release makes the number wrong. See [Don't count our own things](../../docs/agents/writing-style.md#dont-count-our-own-things).
 - Outside its source and the tests that pin it, never restate a value that is set elsewhere. Name the constant or link the doc that defines it. See [State each fact once](../../docs/agents/writing-style.md#state-each-fact-once).

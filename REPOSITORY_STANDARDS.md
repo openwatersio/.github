@@ -82,9 +82,8 @@ Use these defaults for every tier:
 - Auto-merge on.
 - Automatically delete merged head branches on.
 - Automatically close linked issues when a pull request merges on.
-- All three merge methods allowed. Squash a branch whose commits are incremental steps toward one
-  change; use a merge commit when the individual commit messages are history worth keeping.
-- Squash commits use the pull-request title as the commit title.
+- Merge commits and rebase merging allowed; squash merging off. Squash a branch's incremental
+  commits locally before pushing, as [Squashing](docs/agents/git.md#squashing) describes.
 
 ## Branch and release-tag rulesets
 
