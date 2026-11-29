@@ -10,7 +10,8 @@ SCRIPT = Path(__file__).with_name("review-branch")
 
 
 class ReviewerSelectionTest(unittest.TestCase):
-    def run_review(self, *args, prev=None, gh_err='no pull requests found for branch "x"'):
+    def run_review(self, *args, prev=None, gh_err='no pull requests found for branch "x"', fetch_fail="",
+                   local_branch="none"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name, text in (prev or {}).items():
@@ -21,7 +22,12 @@ class ReviewerSelectionTest(unittest.TestCase):
 name="${0##*/}"
 printf '%s\\n' "$name $*" >> "$CALLS"
 case "$name" in
-  git) case "$1" in merge-base) echo abc123 ;; rev-parse) echo tree0 ;; write-tree) echo tree2 ;; esac ;;
+  git) case "$1" in merge-base) echo abc123 ;; write-tree) echo tree2 ;;
+    rev-parse) echo tree0 ;;
+    check-ref-format) case "$2" in *[~^@:]*) exit 1 ;; esac ;;
+    remote) printf 'origin\\nupstream\\nteam\\nteam/eu\\n' ;;
+    show-ref) [ "$4" = "refs/heads/$LOCAL_BRANCH" ] ;;
+    fetch) [ -z "$FETCH_FAIL" ] || { echo "fatal: unable to access the remote" >&2; exit 1; } ;; esac ;;
   gh) printf '%s\\n' "$GH_ERR" >&2; exit 1 ;;
   mktemp) echo "$REPORTS" ;;
   codex)
@@ -38,7 +44,8 @@ esac
             reports.mkdir()
             calls = root / "calls"
             env = dict(os.environ, PATH=f"{root}:/usr/bin:/bin",
-                       CALLS=str(calls), REPORTS=str(reports), GH_ERR=gh_err)
+                       CALLS=str(calls), REPORTS=str(reports), GH_ERR=gh_err, FETCH_FAIL=fetch_fail,
+                       LOCAL_BRANCH=local_branch)
             result = subprocess.run(["sh", str(SCRIPT), *args], env=env,
                                     text=True, capture_output=True)
             self.round = (reports / "round").read_text() if (reports / "round").exists() else ""
@@ -155,8 +162,56 @@ esac
                 for reviewer in expected:
                     self.assertIn(f"/{reviewer}.md", result.stdout)
                 if args:
-                    self.assertIn("git merge-base origin/develop HEAD", calls)
+                    self.assertIn("git fetch -q origin +refs/heads/develop:refs/worktree/review-branch/base", calls)
+                    self.assertIn("git merge-base refs/worktree/review-branch/base HEAD", calls)
 
+
+    def test_fetches_the_base_branch_from_its_remote(self):
+        private = "refs/worktree/review-branch/base"
+        for args, local, fetched, merge_base in (
+            ((), "none", "origin refs/heads/main", private),
+            (("upstream/main",), "none", "upstream refs/heads/main", private),
+            (("refs/remotes/upstream/main",), "none", "upstream refs/heads/main", private),
+            (("remotes/upstream/dev",), "none", "upstream refs/heads/dev", private),
+            (("team/eu/main",), "none", "team/eu refs/heads/main", private),
+            (("upstream/HEAD",), "none", "upstream HEAD", private),
+            (("main",), "none", None, "main"),
+            (("feature/x",), "none", None, "feature/x"),
+            (("upstream/topic",), "upstream/topic", None, "upstream/topic"),
+            (("--no-fetch", "upstream/main"), "none", None, "refs/remotes/upstream/main"),
+            (("--no-fetch", "origin/main~3"), "none", None, "origin/main~3"),
+        ):
+            with self.subTest(args=args, local=local):
+                result, calls = self.run_review("--only=opus", *args, local_branch=local)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                fetches = [line for line in calls.splitlines() if line.startswith("git fetch")]
+                if fetched:
+                    remote, src = fetched.split()
+                    self.assertEqual(fetches, [f"git fetch -q {remote} +{src}:{private}"])
+                else:
+                    self.assertEqual(fetches, [])
+                self.assertIn(f"git merge-base {merge_base} HEAD", calls)
+                if "--no-fetch" in args:
+                    self.assertIn("not fetching", result.stderr)
+
+    def test_revision_base_needs_no_fetch(self):
+        result, calls = self.run_review("--only=opus", "origin/main~3")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("pass --no-fetch", result.stderr)
+        self.assertNotIn("git fetch", calls)
+        self.assertNotIn("--model", calls)
+
+    def test_failed_base_fetch_stops_before_reviewing(self):
+        for args in ((), ("upstream/main",)):
+            with self.subTest(args=args):
+                result, calls = self.run_review("--only=opus", *args, fetch_fail="1")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("could not fetch main from", result.stderr)
+                self.assertIn("unable to access the remote", result.stderr)
+                self.assertIn("--no-fetch", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("merge-base", calls)
+                self.assertNotIn("--model", calls)
 
     def test_pr_lookup_failure_is_not_read_as_no_pr(self):
         result, calls = self.run_review("--only=opus")

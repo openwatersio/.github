@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: review-branch [--only=<reviewers>] [--after=<report dir>] [--focus=<area> --focus-from=<report dir>] [base]   Run from the branch's worktree. Base defaults to origin/main.
+# Usage: review-branch [--only=<reviewers>] [--after=<report dir>] [--focus=<area> --focus-from=<report dir>] [--no-fetch] [base]   Run from the branch's worktree. Base defaults to origin/main. A remote-tracking base's branch is fetched first, and a failed fetch stops the round; --no-fetch reviews against the cached ref instead.
 # Runs independent reviewers in parallel with review-prompt.md: Codex, Copilot, Claude Opus and Sonnet by default, or the space-separated subset named by --only (codex, copilot, opus, sonnet). Prints the report directory, then each reviewer's report path, or FAILED with its log. Reviewers whose CLI is not installed are skipped.
 # --focus reviews a named area of the unchanged snapshot recorded by --focus-from.
 # --after names the report directory of the round before. Opus and Sonnet then review only what changed since that round, given its findings.md: each finding as fixed, dismissed with the reason, or left open. A fourth round is refused.
@@ -11,12 +11,14 @@ prev=""
 focus=""
 focus_from=""
 focus_given=0
+no_fetch=""
 for a in "$@"; do
   case "$a" in
     --only=*) reviewers="${a#--only=}" ;;
     --after=*) prev="${a#--after=}" ;;
     --focus=*) focus="${a#--focus=}"; focus_given=1 ;;
     --focus-from=*) focus_from="${a#--focus-from=}" ;;
+    --no-fetch) no_fetch=1 ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; exit 2 ;;
     *) base="$a" ;;
@@ -51,8 +53,34 @@ for r in ${reviewers-$all}; do
 done
 [ -n "$selected" ] || { usage >&2; exit 2; }
 reviewers="$selected"
-git fetch -q origin 2>/dev/null || echo "review-branch: git fetch origin failed, using local refs" >&2
-mb="$(git merge-base "$base" HEAD)"
+# Refresh a remote-tracking base, such as upstream/main for fork work: a stale base puts its newer commits in the diff. Git resolves a local branch before a remote one, so a local branch of that name is used as it is.
+base_ref="$base"
+if ! git show-ref --verify -q "refs/heads/$base"; then
+  name="${base#refs/remotes/}"
+  name="${name#remotes/}"
+  remote=""
+  # The longest matching remote wins, since remote names may contain a slash.
+  for r in $(git remote); do
+    case "$name" in "$r"/?*) [ "${#r}" -le "${#remote}" ] || remote="$r" ;; esac
+  done
+  if [ -n "$remote" ]; then
+    branch="${name#"$remote"/}"
+    # <remote>/HEAD is the remote's default branch; anything else must be a plain branch name, not a revision such as main~3.
+    src="refs/heads/$branch"
+    plain=1
+    [ "$branch" = HEAD ] && src=HEAD || git check-ref-format "$src" || plain=""
+    if [ -n "$no_fetch" ]; then
+      [ -z "$plain" ] || base_ref="refs/remotes/$remote/$branch"
+      echo "review-branch: not fetching $remote; reviewing against the cached $base_ref" >&2
+    else
+      [ -n "$plain" ] || die "$base is not a branch on $remote, so it can't be fetched; pass --no-fetch to review against it as it is"
+      # A private per-worktree ref: FETCH_HEAD can be stale (fetch.writeFetchHEAD=false) or overwritten by another fetch, and a remote-tracking ref outside a narrowed fetch refspec would be left stale for later commands.
+      base_ref="refs/worktree/review-branch/base"
+      err="$(git fetch -q "$remote" "+$src:$base_ref" 2>&1)" || die "could not fetch $branch from $remote, so the base may be stale: $(printf '%s' "$err" | tr '\n' ' ') Fix the remote, or pass --no-fetch to review against the cached $base."
+    fi
+  fi
+fi
+mb="$(git merge-base "$base_ref" HEAD)"
 out="$(mktemp -d /tmp/review-XXXXXX)"
 # Snapshot the working tree, untracked files included, through a copy of the index, so the next round can diff against it. This writes the files' objects to the repository and leaves the real index alone.
 cp "$(git rev-parse --git-path index)" "$out/index" 2>/dev/null || :
