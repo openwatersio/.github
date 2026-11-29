@@ -32,7 +32,7 @@ Name a script for what it does to the repo, not for the tool or the old habit: `
 
 - `test` runs once and exits: `vitest run`, never bare `vitest`, which waits in watch mode and hangs `npm run check` and CI.
 - Tests don't depend on the date they run. Pin the time in the test or fixture instead of reading the clock, so a test that passes today still passes next month and in CI.
-- Format and lint through `npm run format` and `npm run lint`, which run the repo's pinned tools from `node_modules`. A global or differently pinned Prettier or ESLint rewrites files the repo's own version leaves alone.
+- Check and write formatting through `npm run lint` and `npm run format`, which run the versions the repo pins in `package-lock.json`. A global or differently pinned formatter rewrites files the repo's own version leaves alone.
 - CI calls the same entrypoints CONTRIBUTING.md documents, per [Keep docs and CI in sync](agent-instructions.md#keep-docs-and-ci-in-sync).
 - CONTRIBUTING.md lists every root command and workspace verb in one table under a `Commands` heading.
 - Renaming a script means updating workflows, READMEs, `Usage:` comments, and error messages in the same change. Search for the old name before opening the PR; a stale name in an error message sends the next reader to a command that does not exist.
