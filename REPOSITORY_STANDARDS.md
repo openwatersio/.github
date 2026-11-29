@@ -83,6 +83,7 @@ Use these defaults for every tier:
 - Automatically delete merged head branches on.
 - Automatically close linked issues when a pull request merges on.
 - Merge commits only: squash merging and rebase merging off. Squash a branch's incremental commits locally, as [Merging and squashing](docs/agents/git.md#merging-and-squashing) describes.
+- Merge commits use the pull-request title as the commit title and leave the message blank (`merge_commit_title: PR_TITLE`, `merge_commit_message: BLANK`). The description stays on the pull request, where it can still be edited; the branch's own commits carry their messages into history.
 
 ## Branch and release-tag rulesets
 
@@ -282,7 +283,7 @@ Report each item as compliant, a deviation, an intentional exception, or **not v
 - Rigor rules linked from `CONTRIBUTING.md` by absolute URL, with what [agent-instructions.md](docs/agents/agent-instructions.md) asks a project to add to them.
 - Marketing skills guidance linked from `CONTRIBUTING.md`, and relevant skills used for marketing work. Installation on another contributor's machine is **not verified** unless checked there.
 - Description, topics, GitHub homepage, and npm homepage when applicable.
-- Issues, projects, wikis, merge methods (merge commits only), auto-merge, branch updates, branch deletion, and linked
+- Issues, projects, wikis, merge methods (merge commits only), merge commit title and message, auto-merge, branch updates, branch deletion, and linked
   issue closing.
 - Effective default-branch and release-tag rulesets, including admin bypass.
 - Dependabot schedules, ecosystem groups restricted to minor and patch, vulnerability alerts,
