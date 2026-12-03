@@ -15,6 +15,8 @@ Map the system before writing code, not during review: every other writer and re
 
 Start the review when the change is complete. One that grows between rounds never reviews clean.
 
+Don't review experiment or measurement code that may not be kept. Deliver its results first, say that the code is unreviewed, and check the results themselves against a reference. Review the code once it will be kept or merged, or once it changes what the project publishes.
+
 Run the [`review-branch`](review-branch) script that sits in this skill's directory, with the branch's worktree as the current directory. It reviews the working tree, committed or not, so a round never needs a commit. Independent, read-only reviewers run in parallel with [review-prompt.md](review-prompt.md). It prints the report directory, then each reviewer's report path, or `FAILED` with the path to that reviewer's log.
 
 - The first round runs `review-branch`: Codex, Copilot, Claude Opus and Claude Sonnet review the whole change against the merge base.
@@ -32,7 +34,8 @@ Do not write your own review prompt. Change [review-prompt.md](review-prompt.md)
 
 - Check each finding against the code or data before fixing or dismissing it. Fix the real ones, look for the same class of bug elsewhere, and add a test that fails without the fix.
 - Keep each fix as small as its finding. One that adds a mechanism (a thread, a timeout, a cache, a retry) is a design change: map it first.
-- Rate each finding yourself; the reviewer's severity is a claim. Run another round only when a fix for a high or medium finding changed behavior. Low findings, and fixes to comments, docs, or tests, do not trigger one: fix them when cheap and list the rest in the PR's `Review` section. `--after` refuses a fourth round, and a round after the merge base moved. If the third still finds high or medium issues, bring them to the user, with the change as a draft pull request at most: the change is too large or was not mapped well enough.
+- Rate each finding yourself; the reviewer's severity is a claim. Run another round only when a fix for a high or medium finding changed behavior. Low findings, and fixes to comments, docs, or tests, do not trigger one: fix them when cheap and list the rest in the PR's `Review` section. `--after` refuses a fourth round, and a round after the merge base moved. If the third still finds high or medium issues, bring them to the user, with the change as a draft pull request at most: the change is too large or was not mapped well enough. A change to behavior made after the third round gets a full round, `review-branch` with no `--after`.
+- Whether to run another round, and when to mark the pull request ready, is your decision. Make it from what changed since the last completed round, and don't ask the user. A change to behavior, data, a schedule, a migration or an interface gets a round. A change to comments, docs or tests, or a merge with no code conflicts, doesn't. When a round ends with no high or medium finding, mark the pull request ready. Write the decision and its reason in the PR's `Review` section. Bring a pull request to the user only for a high or medium finding you can't resolve, and state the finding, not how many rounds ran.
 - Commit once the review is clean, and keep review history out of commit messages. Report to the user what each reviewer found, what you fixed, and what you dismissed with the reason.
 - When a reviewer on the pull request (such as GitHub Copilot) finds something the local reviews missed, record the check so the miss does not repeat:
   - If it depends on this project's data, stack, or domain, add it to the `Review checks` section of the repository's CONTRIBUTING.md, which every local reviewer reads.
