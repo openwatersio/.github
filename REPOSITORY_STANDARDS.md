@@ -7,7 +7,7 @@ asked. It is not an enforcement manifest.
 ## How to use this document
 
 1. Classify the repository. Use tier 3 unless promotion is explicit.
-2. Inspect its tracked files, metadata, workflows, Dependabot configuration, and action pins.
+2. Inspect its tracked files, metadata, workflows, Dependabot configuration, Actions lockfile coverage, and the pins the lockfile does not cover.
 3. Inspect its live GitHub settings, security features, and effective rulesets.
 4. For npm packages, inspect the public package and confirm npm trusted-publisher settings when
    authorized. Public metadata alone cannot verify them.
@@ -47,7 +47,7 @@ Landing pages live in [`openwatersio/openwaters.io`](https://github.com/openwate
 Every repository tracks:
 
 - `README.md` with its purpose, use, development, and release basics.
-- `CONTRIBUTING.md` as the canonical project instructions for humans and coding agents alike: layout, build, checks, releases, review checks, and gotchas. See [docs/agents/agent-instructions.md](docs/agents/agent-instructions.md).
+- `CONTRIBUTING.md` as the canonical project instructions for humans and coding agents alike: a link to the shared [rigor rules](https://github.com/openwatersio/.github/blob/main/docs/agents/rigor.md) by that absolute URL with what the project adds to them, layout, build, checks, releases, review checks, and gotchas. See [docs/agents/agent-instructions.md](docs/agents/agent-instructions.md).
 - `AGENTS.md` and `CLAUDE.md` as short pointers to `CONTRIBUTING.md`, so every agent harness finds it.
 - `LICENSE` when the repository is public.
 
@@ -82,9 +82,8 @@ Use these defaults for every tier:
 - Auto-merge on.
 - Automatically delete merged head branches on.
 - Automatically close linked issues when a pull request merges on.
-- All three merge methods allowed. Squash a branch whose commits are incremental steps toward one
-  change; use a merge commit when the individual commit messages are history worth keeping.
-- Squash commits use the pull-request title as the commit title.
+- Merge commits only: squash merging and rebase merging off. Squash a branch's incremental commits locally, as [Merging and squashing](docs/agents/git.md#merging-and-squashing) describes.
+- Merge commits use the pull-request title as the commit title and leave the message blank (`merge_commit_title: PR_TITLE`, `merge_commit_message: BLANK`). The description stays on the pull request, where it can still be edited; the branch's own commits carry their messages into history.
 
 ## Branch and release-tag rulesets
 
@@ -177,21 +176,35 @@ JavaScript repositories use npm and commit `package-lock.json`, so CI, Dependabo
 
 A dependency that installs another package under an npm alias, such as `"string-width-cjs": "npm:string-width@^4.2.0"`, fails the package-name check. Allow each alias the lockfile uses with `--allowed-package-name-aliases string-width-cjs:string-width`, and name the dependency that needs it in a comment beside the step.
 
-Pin third-party actions to a full commit SHA with a version comment:
+Use [GitHub Actions workflow lockfiles](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles) for repositories with workflows. Use readable release tags for actions, preferably full version tags, and commit `.github/workflows/actions.lock`. The lockfile pins covered actions to commits and the runner runs only the locked commits, so their `uses:` references do not also need full SHAs:
 
 ```yaml
-- uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+- uses: cloudflare/wrangler-action@v4.1.3
 ```
 
-GitHub-maintained `actions/*` may use a major version tag. Dependabot owns updates to both.
+Install `gh-actions-lock` with `gh extension install github/gh-actions-lock`. Add the [verification workflow](https://github.com/github/gh-actions-lock#quickstart), run `gh actions-lock` from the repository root to onboard all workflows, and commit its workflow changes and lockfile together. Onboard every workflow in the same change: verification fails for any workflow that uses an action without a lockfile entry. On first lock the extension narrows a major tag such as `v7` to the current full version tag unless `--no-narrow` is passed. Run `gh actions-lock --verify` and require the verification check on pull requests where appropriate. Rerun the extension when adding workflows or changing `uses:` dependencies; Dependabot regenerates the lockfile entry when it bumps an onboarded workflow's action, but does not onboard new workflows. Review changes to locked commits and repository identities, and never automate `--accept-moved`.
 
-Write a new workflow against each action's current major. Copying a major from an older repository
+The lockfile does not cover cross-repository reusable workflow calls or container images. Pin reusable workflow calls to a full commit SHA and container images to a digest; the repository defining a reusable workflow needs its own lockfile for its actions. Dependabot does not update image references in workflows, so bump a container image digest by hand like a `run:`-line pin, to a release that has been out at least two weeks, and check during audits that the pinned image is still a supported release. Review local-action migration and Actions allowlists when onboarding. Follow the [extension's limitations](https://github.com/github/gh-actions-lock#limitations) and record any exceptions.
+
+Until a repository is onboarded, pin third-party actions to a full commit SHA with a version comment; GitHub-maintained `actions/*` may use a major version tag. Dependabot manages action version updates.
+
+Write a new workflow against each action's current release. Copying a version from an older repository
 or from an example makes Dependabot's first run a stack of upgrade pull requests before the
 workflow has run once. Check the latest release when writing the `uses:` line:
 
 ```sh
 gh api repos/actions/checkout/releases/latest --jq .tag_name
 ```
+
+### CLA bot allowlist
+
+Organization owners maintain `CLA_BOT_ALLOWLIST` in the [organization Actions variables](https://github.com/organizations/openwatersio/settings/variables/actions). Scope it to the repositories enrolled in the Open Waters CLA App. Their workflows read `vars.CLA_BOT_ALLOWLIST` directly. Use this name only at the organization level because repository and environment variables with the same name can override it. [GitHub variable precedence](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
+
+Use a comma-separated list and add bot identities by exact login or co-author email. Record the entry added or removed and the reason in the related issue or change record, then rerun an affected CLA check and verify its result. Edits to the list take effect on subsequent CLA runs without a workflow PR.
+
+Repository scope controls which workflows receive the value. Treat the list as public configuration because Actions variables can appear unmasked in workflow output. Keep credentials in Actions secrets. [GitHub Actions variables](https://docs.github.com/en/actions/concepts/workflows-and-actions/variables)
+
+GitHub documents organization audit events for creating, updating, and removing Actions variables. Filter the audit log for `org.create_actions_variable`, `org.update_actions_variable`, or `org.remove_actions_variable` and look for the `CLA_BOT_ALLOWLIST` key. The event fields identify who made the change and when. Use the related change record for the entry and reason because the documented event fields omit the old and new values. [GitHub organization audit events](https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/audit-log-events-for-your-organization)
 
 ### Node toolchains
 
@@ -267,14 +280,16 @@ Report each item as compliant, a deviation, an intentional exception, or **not v
 
 - Repository tier and organization README visibility.
 - Required local files.
+- Rigor rules linked from `CONTRIBUTING.md` by absolute URL, with what [agent-instructions.md](docs/agents/agent-instructions.md) asks a project to add to them.
 - Marketing skills guidance linked from `CONTRIBUTING.md`, and relevant skills used for marketing work. Installation on another contributor's machine is **not verified** unless checked there.
 - Description, topics, GitHub homepage, and npm homepage when applicable.
-- Issues, projects, wikis, merge methods, auto-merge, branch updates, branch deletion, and linked
+- Issues, projects, wikis, merge methods (merge commits only), merge commit title and message, auto-merge, branch updates, branch deletion, and linked
   issue closing.
 - Effective default-branch and release-tag rulesets, including admin bypass.
 - Dependabot schedules, ecosystem groups restricted to minor and patch, vulnerability alerts,
-  security updates, third-party action pins, the absence of `latest` specifiers, and the CI
-  lockfile check.
+  security updates, Actions lockfile coverage and verification, SHA pins for reusable workflow
+  calls and for workflows in repositories not yet onboarded, container image digests on supported releases, the absence
+  of `latest` specifiers, and the npm lockfile check in CI.
 - Node setup through a committed mise version file, with documented compatibility and release exceptions; mise actions retained only where the job needs them.
 - Swift compiler source, local pins and minimum mise version, with fresh-install evidence for installer or runner changes and documented Apple/platform coverage.
 - iOS project format, documented generator exceptions, committed shared project inputs, and mise-managed development tools.
