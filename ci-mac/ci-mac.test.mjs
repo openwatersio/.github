@@ -6,6 +6,7 @@ import {
   checkNetwork,
   DEFAULTS,
   GitHub,
+  inLines,
   isAsking,
   isOurs,
   isPromised,
@@ -121,6 +122,14 @@ describe('totalMB', () => {
     assert.throws(() => totalMB(top))
     assert.throws(() => totalMB(top + '14     1G\n15     N/A\n'))
   })
+})
+
+it('passes on whole lines, and cuts an endless one', () => {
+  const lines = []
+  const { add, end } = inLines((line) => lines.push(line), 5)
+  for (const data of ['on', 'e\ntwo\nthree', 'fourfive', 'six', '\nseven eight\nni', 'ne']) add(data)
+  end()
+  assert.deepEqual(lines, ['one', 'two', 'three', 'seven', 'nine'])
 })
 
 describe('noRoom', () => {

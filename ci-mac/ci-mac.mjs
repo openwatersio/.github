@@ -138,6 +138,21 @@ async function measure(config) {
   return { usedMB: used, freeGB: Number(disk.trim().split('\n').at(-1).split(/\s+/)[3]) }
 }
 
+/** Passes on whole lines as they come, cut to a length, so that a job can't fill this Mac's memory with an endless one. */
+export function inLines(onLine, longest = 10_000) {
+  let rest = ''
+  return {
+    add(data) {
+      const lines = (rest + data).split('\n')
+      rest = lines.pop().slice(0, longest)
+      for (const line of lines) onLine(line.slice(0, longest))
+    },
+    end() {
+      if (rest) onLine(rest)
+    }
+  }
+}
+
 /** The copy that is running, so that stopping this program stops it too. */
 let current
 
@@ -150,8 +165,10 @@ class Copy {
     this.env = { ...process.env, TART_HOME: config.tartHome, PATH: `${config.softnet}:${process.env.PATH}` }
   }
 
+  /** Has a time limit, because a job can make anything that runs inside the virtual Mac hang. */
   tart(...args) {
-    return run(this.config.tart, args, { env: this.env, maxBuffer: 64 * 1024 * 1024 })
+    const timeout = args[0] === 'clone' ? 10 * 60_000 : 30_000
+    return run(this.config.tart, args, { env: this.env, timeout, killSignal: 'SIGKILL' })
   }
 
   async start({ open = false } = {}) {
@@ -209,18 +226,13 @@ class Copy {
     return new Promise((done, failed) => {
       const args = ['exec', '-i', this.name, 'bash', '-lc', command]
       const child = spawn(this.config.tart, args, { env: this.env, stdio: ['pipe', 'pipe', 'pipe'] })
-      let rest = ''
-      for (const stream of [child.stdout, child.stderr])
-        stream.on('data', (data) => {
-          const lines = (rest + data).split('\n')
-          rest = lines.pop()
-          for (const line of lines) onLine(line)
-        })
+      const { add, end } = inLines(onLine)
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', add)
       child.stdin.on('error', () => {})
       child.stdin.end(input)
       child.on('error', failed)
       child.on('close', (code) => {
-        if (rest) onLine(rest)
+        end()
         // It has no code when a signal ended it.
         done(code ?? 1)
       })
@@ -428,6 +440,8 @@ async function takeJob(config, github, each) {
 
     let said = Promise.resolve()
     let started = false
+    let isReady = false
+    let lines = 0
     /** Ends when the run no longer needs this Mac, or its job has taken longer than it is allowed to. */
     async function unwanted() {
       const until = Date.now() + 10 * 60_000
@@ -447,8 +461,12 @@ async function takeJob(config, github, each) {
       {
         input: `${registered.encoded_jit_config}\n`,
         onLine(line) {
-          log(`[${label}]`, line)
-          if (line.includes('Listening for Jobs')) said = github.ready(each).catch((error) => log(error.message))
+          // The runner says about 20 things. A job could say anything here, and must not fill the disk.
+          if (++lines <= 200) log(`[${label}]`, line.slice(0, 500))
+          if (!isReady && line.includes('Listening for Jobs')) {
+            isReady = true
+            said = github.ready(each).catch((error) => log(error.message))
+          }
           if (line.includes('Running job')) started = true
         }
       }
@@ -472,7 +490,7 @@ async function saveDiagnostics(copy, label) {
       copy.name,
       'bash',
       '-c',
-      'cd ~/actions-runner/_diag && tail -n 2000 Runner_*.log'
+      'cd ~/actions-runner/_diag && tail -n 2000 Runner_*.log | head -c 500000'
     )
     mkdirSync(LOGS, { recursive: true })
     writeFileSync(join(LOGS, `${label}.log`), stdout)
