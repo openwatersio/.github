@@ -1,0 +1,7 @@
+[
+  {
+    "repo": "openwatersio/signalk-ui",
+    "workflow": "ios-app.yml",
+    "callers": ["native.yml", "nightly.yml"]
+  }
+]
