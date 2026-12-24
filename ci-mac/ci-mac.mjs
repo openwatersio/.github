@@ -39,7 +39,7 @@ export const DEFAULTS = {
   tart: 'tart',
   tartHome: join(homedir(), '.tart'),
   base: 'ci-mac-base',
-  /** Other virtual Macs for the repositories that need another Xcode, such as { 'openwatersio/app': 'ci-mac-27.1' }. */
+  /** The virtual Macs for projects that ask for one version of Xcode, such as { '27.1': 'ci-mac-27.1' }. */
   bases: {},
   /** The folder softnet is in. Tart looks for it on the PATH. */
   softnet: '/usr/local/libexec/ci-mac',
@@ -88,7 +88,7 @@ export function totalMB(top) {
   if (heading < 0 || !processes.length) throw new Error('Could not read how much memory is in use.')
   let total = 0
   for (const line of processes) {
-    const found = line.match(/^\s*\d+\*?\s+([\d.]+)([BKMG])[+-]?\s*$/)
+    const found = line.match(/^\s*\d+\*?\s+(\d+(?:\.\d+)?)([BKMG])[+-]?\s*$/)
     if (!found) throw new Error(`Could not read how much memory is in use: ${line}`)
     total += Number(found[1]) * { B: 1 / 1048576, K: 1 / 1024, M: 1, G: 1024 }[found[2]]
   }
@@ -98,7 +98,7 @@ export function totalMB(top) {
 /** Why a virtual Mac can't start now, or nothing if it can. */
 export function noRoom({ usedMB, freeGB }, config) {
   const most = config.limitMB - config.copyMB - config.spareMB
-  if (usedMB > most) return `${usedMB} MB of memory is in use, and the most is ${most} MB`
+  if (!(usedMB <= most)) return `${usedMB} MB of memory is in use, and the most is ${most} MB`
   if (!(freeGB >= config.diskGB)) return `${freeGB} GB of disk is free, and it needs ${config.diskGB} GB`
 }
 
@@ -119,16 +119,23 @@ function readConfig() {
 }
 
 /** The projects in the shared list, whose mistakes would otherwise only show as jobs that nobody takes. */
-export function readProjects(text, { org, only }) {
+export function readProjects(text, { org, only, base, bases }) {
   const all = JSON.parse(text)
   for (const each of all) {
     if (!each.repo?.startsWith(`${org}/`)) throw new Error(`${each.repo} is not a repository of ${org}.`)
-    if (!each.workflow || !each.callers?.length) throw new Error(`${each.repo} needs a workflow and its callers.`)
+    if (!each.workflow || !Array.isArray(each.callers) || !each.callers.length)
+      throw new Error(`${each.repo} needs a workflow and a list of callers.`)
+    if (each.minutes !== undefined && !(Number.isInteger(each.minutes) && each.minutes > 0))
+      throw new Error(`${each.repo} needs a whole number of minutes.`)
   }
   const unknown = only?.find((repo) => !all.some((each) => each.repo === repo))
   if (unknown) throw new Error(`${unknown} is not in projects.json.`)
   // The others stay known, because the runner group lets them in as well.
-  return all.map((each) => ({ minutes: 60, ...each, here: !only || only.includes(each.repo) }))
+  return all.map((each) => {
+    // A project that asks for an Xcode this Mac doesn't have is left to the others, because its tests would only fail.
+    const image = each.xcode ? bases[each.xcode] : base
+    return { minutes: 60, ...each, image, here: Boolean(image) && (!only || only.includes(each.repo)) }
+  })
 }
 
 const usedMB = async () => totalMB((await run('/usr/bin/top', ['-l', '1', '-stats', 'pid,mem'])).stdout)
@@ -221,11 +228,12 @@ class Copy {
     }
   }
 
-  /** Runs a command in the virtual Mac, and passes on each line it prints. */
-  exec(command, { input = '', onLine = () => {} } = {}) {
+  /** Runs a command in the virtual Mac, and passes on each line it prints. Only a job may take longer than a minute. */
+  exec(command, { input = '', onLine = () => {}, timeout = 60_000 } = {}) {
     return new Promise((done, failed) => {
       const args = ['exec', '-i', this.name, 'bash', '-lc', command]
-      const child = spawn(this.config.tart, args, { env: this.env, stdio: ['pipe', 'pipe', 'pipe'] })
+      const options = { env: this.env, stdio: ['pipe', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' }
+      const child = spawn(this.config.tart, args, options)
       const { add, end } = inLines(onLine)
       for (const stream of [child.stdout, child.stderr]) stream.on('data', add)
       child.stdin.on('error', () => {})
@@ -358,7 +366,7 @@ export class GitHub {
   /** A project's runs that may need a Mac. */
   async runs(project) {
     const branch = project.pullRequests ? '' : 'branch=main&'
-    const path = `repos/${project.repo}/actions/runs?${branch}per_page=50&status=`
+    const path = `repos/${project.repo}/actions/runs?${branch}per_page=100&status=`
     const pages = [await this.call('GET', `${path}in_progress`), await this.call('GET', `${path}queued`)]
     return pages
       .flatMap((page) => page.workflow_runs)
@@ -375,7 +383,7 @@ export class GitHub {
     for (const each of runs.sort((a, b) => a.id - b.id)) {
       const tried = tries.get(labelFor(each)) ?? 0
       if (tried === 3) continue
-      const jobs = await this.jobs(each)
+      const jobs = await this.jobs(each).catch((error) => this.complain(each.project, error))
       if (isPromised(jobs) || (isAsking(jobs) && !tried)) return each
     }
   }
@@ -387,23 +395,38 @@ export class GitHub {
     return []
   }
 
+  /**
+   * The group's number, if it is set up right. The group is what keeps strangers' code away, so don't rely on nobody ever
+   * having changed it. One that leaves this project out would keep the job waiting for a day.
+   */
+  async group({ repo, ...project }) {
+    const name = this.config.group
+    const groups = `orgs/${this.config.org}/actions/runner-groups`
+    const { runner_groups: all } = await this.call('GET', `${groups}?per_page=100`)
+    const group = all.find((each) => each.name === name)
+    if (!group) throw new Error(`There is no runner group called ${name}.`)
+    const allowed = this.config.projects.map(workflowOf)
+    const strange = group.selected_workflows?.find((each) => !allowed.includes(each))
+    if (!group.restricted_to_workflows || strange)
+      throw new Error(`The runner group ${name} lets in ${strange ?? 'every workflow'}. See projects.json.`)
+    const mine = workflowOf({ repo, ...project })
+    if (!group.selected_workflows?.includes(mine)) throw new Error(`The runner group ${name} does not let in ${mine}.`)
+    if (!group.allows_public_repositories) throw new Error(`The runner group ${name} does not allow public repositories.`)
+    if (group.visibility === 'selected') {
+      const { repositories } = await this.call('GET', `${groups}/${group.id}/repositories?per_page=100`)
+      if (!repositories.some((each) => each.full_name === repo))
+        throw new Error(`The runner group ${name} does not include ${repo}.`)
+    }
+    return group.id
+  }
+
   /** Registers a runner that takes one job with this label, and gives what it needs to start. */
   async register(label, project) {
-    const { runner_groups: groups } = await this.call('GET', `orgs/${this.config.org}/actions/runner-groups?per_page=100`)
-    const group = groups.find(({ name }) => name === this.config.group)
-    if (!group) throw new Error(`There is no runner group called ${this.config.group}.`)
-    // The group is what keeps strangers' code away, so don't rely on nobody ever having changed it.
-    const allowed = this.config.projects.map(workflowOf)
-    const strange = group.selected_workflows.find((each) => !allowed.includes(each))
-    if (!group.restricted_to_workflows || strange)
-      throw new Error(`The runner group ${this.config.group} lets in ${strange ?? 'every workflow'}. See projects.json.`)
-    if (!group.selected_workflows.includes(workflowOf(project)))
-      throw new Error(`The runner group ${this.config.group} does not let in ${workflowOf(project)}.`)
-    return this.call('POST', `orgs/${this.config.org}/actions/runners/generate-jitconfig`, {
-      name: `${this.config.name}-${label}`,
-      runner_group_id: group.id,
-      labels: [label]
-    })
+    const id = await this.group(project)
+    // A name of its own for each try, because one that a crash left behind keeps its name for a while.
+    const name = `${this.config.name}-${label}-${Date.now().toString(36)}`
+    const body = { name, runner_group_id: id, labels: [label] }
+    return this.call('POST', `orgs/${this.config.org}/actions/runners/generate-jitconfig`, body)
   }
 
   async unregister(id) {
@@ -424,12 +447,13 @@ export class GitHub {
 
 async function takeJob(config, github, each) {
   const label = labelFor(each)
-  const copy = new Copy(config, label, config.bases[each.project.repo])
+  const copy = new Copy(config, label, each.project.image)
   // The workflow has its own limit, so this only ends a job that got past it.
   const longest = (each.project.minutes + 5) * 60_000
   let runner
   try {
     await copy.start()
+    copy.leave = () => runner && github.unregister(runner.id)
     const network = await checkNetwork(copy)
     if (!network.safe) {
       report(network)
@@ -460,6 +484,7 @@ async function takeJob(config, github, each) {
       'read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; cd ~/actions-runner && ./run.sh',
       {
         input: `${registered.encoded_jit_config}\n`,
+        timeout: longest + 15 * 60_000,
         onLine(line) {
           // The runner says about 20 things. A job could say anything here, and must not fill the disk.
           if (++lines <= 200) log(`[${label}]`, line.slice(0, 500))
@@ -547,6 +572,7 @@ async function serve(config) {
         if (reason) last = labelFor(each) + 'busy'
         else {
           tries.set(labelFor(each), (tries.get(labelFor(each)) ?? 0) + 1)
+          await github.group(each.project)
           log(`Taking ${labelFor(each)} from ${each.project.repo}.`)
           clean = false
           await takeJob(config, github, each).catch(async (error) => {
@@ -564,7 +590,10 @@ async function serve(config) {
   }
 }
 
-/** Puts the source into the virtual Mac in pieces, because Tart 2.43 often drops the connection while it sends a lot. */
+/**
+ * Puts the source into the virtual Mac in pieces, because Tart 2.43 drops the connection while it sends a lot:
+ * https://github.com/openai/tart/issues/1492. Once that is fixed, one `tar xf -` can do this.
+ */
 async function send(copy, source) {
   const size = 1024 * 1024
   const pieces = Array.from({ length: Math.ceil(source.length / size) }, (_, n) => String(n).padStart(5, '0'))
@@ -590,7 +619,10 @@ async function tryOut(config, folder, script, open) {
     log(`Started in ${Math.round((Date.now() - began) / 1000)} seconds.`)
     const source = execFileSync('git', ['-C', folder, 'archive', 'HEAD'], { maxBuffer: 1024 ** 3 })
     await send(copy, source)
-    const code = await copy.exec(`cd ~/src\n${readFileSync(script, 'utf8')}`, { onLine: (line) => console.log(line) })
+    const code = await copy.exec(`cd ~/src\n${readFileSync(script, 'utf8')}`, {
+      onLine: (line) => console.log(line),
+      timeout: 0
+    })
     log(
       `Ended with ${code} after ${Math.round((Date.now() - began) / 1000)} seconds. Memory peaked at ${copy.peakMB} MB.`
     )
@@ -615,7 +647,11 @@ async function check(config, open) {
 }
 
 /** Starts this program now and whenever you log in, from its own copy, so that changes to a checkout don't reach it. */
-function install() {
+async function install(config) {
+  // Starting again would end a job that is running.
+  const { stdout } = await new Copy(config, '').tart('list', '--source', 'local', '--format', 'json')
+  if (JSON.parse(stdout).some((each) => each.Name.startsWith(COPY) && each.Running))
+    throw new Error(`A job is running. Create ${join(HOME, 'paused')}, and try again when it has ended.`)
   const program = join(homedir(), '.local/share/ci-mac/ci-mac.mjs')
   mkdirSync(join(program, '..'), { recursive: true })
   mkdirSync(LOGS, { recursive: true })
@@ -658,12 +694,13 @@ function uninstall() {
 }
 
 async function main([command, ...rest]) {
+  // Works whatever is wrong with the settings.
+  if (command === 'uninstall') return uninstall()
   const config = readConfig()
   const open = rest.includes('--without-network-block')
   const args = rest.filter((each) => !each.startsWith('--'))
   if (command === 'serve') return serve(config)
-  if (command === 'install') return install()
-  if (command === 'uninstall') return uninstall()
+  if (command === 'install') return install(config)
   if (command === 'room') {
     const now = await measure(config)
     return console.log(JSON.stringify(now), noRoom(now, config) ?? 'There is room.')
@@ -680,6 +717,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const signal of ['SIGINT', 'SIGTERM'])
     process.once(signal, async () => {
       await current?.delete().catch(() => {})
+      await current?.leave?.()
       process.exit(1)
     })
   main(process.argv.slice(2)).then(

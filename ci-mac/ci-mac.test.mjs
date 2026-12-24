@@ -1,4 +1,4 @@
-// Run with: node --test ci-mac/
+// Run with: node --test ci-mac/ci-mac.test.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, it, mock } from 'node:test'
@@ -75,7 +75,7 @@ describe('isOurs', () => {
 })
 
 describe('readProjects', () => {
-  const read = (list, only) => readProjects(JSON.stringify(list), { org: 'openwatersio', only })
+  const read = (list, only) => readProjects(JSON.stringify(list), { org: 'openwatersio', base: 'plain', bases: { 27.1: 'older' }, only })
   const plain = { repo, workflow: 'ios-app.yml', callers: ['native.yml'] }
 
   it('knows every project, and works for those this Mac is meant for', () => {
@@ -84,9 +84,16 @@ describe('readProjects', () => {
     assert(read([plain])[0].here)
   })
 
+  it('leaves a project that needs another Xcode to a Mac that has it', () => {
+    const [older, newer] = read([{ ...plain, xcode: '27.1' }, { ...plain, xcode: '27.9' }])
+    assert.deepEqual([older.here, older.image, newer.here], [true, 'older', false])
+    assert.equal(read([plain])[0].image, 'plain')
+  })
+
   it('refuses a mistake', () => {
     assert.throws(() => read([{ ...plain, repo: 'someone/signalk-ui' }]), /not a repository/)
-    assert.throws(() => read([{ ...plain, callers: [] }]), /callers/)
+    for (const callers of [[], 'ci.yml', undefined]) assert.throws(() => read([{ ...plain, callers }]), /callers/)
+    for (const minutes of ['90', 0, 1.5]) assert.throws(() => read([{ ...plain, minutes }]), /minutes/)
     assert.throws(() => read([plain], ['openwatersio/typo']), /not in projects.json/)
   })
 
@@ -120,7 +127,7 @@ describe('totalMB', () => {
   it('refuses a list it can read only in part', () => {
     assert.throws(() => totalMB('Processes: 700 total'))
     assert.throws(() => totalMB(top))
-    assert.throws(() => totalMB(top + '14     1G\n15     N/A\n'))
+    for (const size of ['N/A', '.M', '2.3.4M', '5']) assert.throws(() => totalMB(top + `14     1G\n15     ${size}\n`))
   })
 })
 
@@ -139,6 +146,7 @@ describe('noRoom', () => {
   it('needs memory and disk', () => {
     assert.equal(noRoom({ usedMB: most, freeGB: 500 }, settings), undefined)
     assert.match(noRoom({ usedMB: most + 1, freeGB: 500 }, settings), /memory/)
+    assert.match(noRoom({ usedMB: NaN, freeGB: 500 }, settings), /memory/)
     assert.match(noRoom({ usedMB: 1000, freeGB: 5 }, settings), /disk/)
     assert.match(noRoom({ usedMB: 1000, freeGB: NaN }, settings), /disk/)
   })
@@ -213,42 +221,63 @@ describe('waiting', () => {
 
   it('goes on when one project cannot be read', async () => {
     assert.equal((await waiting(asking, [], { broken: repo })).id, 45)
+    assert.equal((await waiting(asking, [], { broken: `${repo}/actions/runs/40/` })).id, 45)
   })
 })
 
 describe('register', () => {
-  const register = (group) => {
-    const calls = mock.method(globalThis, 'fetch', async (_, { method }) =>
-      Response.json(method === 'GET' ? { runner_groups: [{ id: 3, name: 'ios-ci', ...group }] } : { runner: { id: 9 } })
-    ).mock
-    return { calls, done: new GitHub(config, 'token').register('ci-mac-51-2', project) }
-  }
   const [mine, others] = config.projects.map(workflowOf)
+  const right = {
+    id: 3,
+    name: 'ios-ci',
+    visibility: 'selected',
+    allows_public_repositories: true,
+    restricted_to_workflows: true,
+    selected_workflows: [mine]
+  }
+  const register = async (group, inGroup = [repo]) => {
+    mock.restoreAll()
+    const sent = []
+    mock.method(globalThis, 'fetch', async (url, { method, body }) => {
+      if (method === 'POST') sent.push(JSON.parse(body))
+      if (method === 'POST') return Response.json({ runner: { id: 9 } })
+      if (url.includes('/3/repositories')) return Response.json({ repositories: inGroup.map((full_name) => ({ full_name })) })
+      return Response.json({ runner_groups: [group] })
+    })
+    const refused = await new GitHub(config, 'token').register('ci-mac-51-2', project).then(
+      () => undefined,
+      (error) => error.message
+    )
+    return { sent, refused }
+  }
 
   it('uses a group that lets in the workflows we know', async () => {
-    for (const selected_workflows of [[mine], [others, mine]]) {
-      mock.restoreAll()
-      const { calls, done } = register({ restricted_to_workflows: true, selected_workflows })
-      await done
-      const body = JSON.parse(calls.calls[1].arguments[1].body)
-      assert.deepEqual([body.runner_group_id, body.labels], [3, ['ci-mac-51-2']])
+    for (const change of [{}, { selected_workflows: [others, mine] }]) {
+      const { sent, refused } = await register({ ...right, ...change })
+      assert.equal(refused, undefined)
+      assert.deepEqual([sent[0].runner_group_id, sent[0].labels], [3, ['ci-mac-51-2']])
+      assert.match(sent[0].name, /^mac-1-ci-mac-51-2-/)
     }
   })
 
   it('refuses one that lets in anything else, or not this project', async () => {
-    for (const group of [
+    for (const change of [
       { restricted_to_workflows: false, selected_workflows: [] },
-      { restricted_to_workflows: false, selected_workflows: [mine] },
-      { restricted_to_workflows: true, selected_workflows: [mine, `${repo}/.github/workflows/ci.yml@refs/heads/main`] },
-      { restricted_to_workflows: true, selected_workflows: [mine.replace('main', 'units')] },
-      { restricted_to_workflows: true, selected_workflows: [others] },
+      { restricted_to_workflows: false },
+      { selected_workflows: undefined },
+      { selected_workflows: [mine, `${repo}/.github/workflows/ci.yml@refs/heads/main`] },
+      { selected_workflows: [mine.replace('main', 'units')] },
+      { selected_workflows: [others] },
+      { allows_public_repositories: false },
       { name: 'Default' }
     ]) {
-      mock.restoreAll()
-      const { calls, done } = register(group)
-      await assert.rejects(done, /runner group/)
-      assert.equal(calls.callCount(), 1)
+      const { sent, refused } = await register({ ...right, ...change })
+      assert.match(refused, /runner group/, JSON.stringify(change))
+      assert.equal(sent.length, 0)
     }
+    const { sent, refused } = await register(right, [other.repo])
+    assert.match(refused, /does not include/)
+    assert.equal(sent.length, 0)
   })
 })
 
