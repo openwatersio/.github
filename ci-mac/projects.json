@@ -2,6 +2,7 @@
   {
     "repo": "openwatersio/signalk-ui",
     "workflow": "ios-app.yml",
-    "callers": ["native.yml", "nightly.yml"]
+    "callers": ["native.yml", "nightly.yml"],
+    "pullRequests": true
   }
 ]

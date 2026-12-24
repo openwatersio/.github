@@ -1,8 +1,8 @@
 # Running CI on our own Macs
 
-GitHub often has no Mac free, and its Macs are slow. Any Open Waters project with an Apple app can run its tests on a Mac of ours instead. Each job runs in a new virtual Mac that can't reach the Mac it runs on or the home network, and that is deleted when the job ends. When none of our Macs has room, or one goes away, GitHub's do the work.
+GitHub often has no Mac free, and its Macs are slow. Any Open Waters project with an Apple app can run its tests on a Mac of ours instead, and sign and upload its releases there. Each job runs in a new virtual Mac that can't reach the Mac it runs on or the home network, and that is deleted when the job ends. When none of our Macs is free in time, or one goes away, GitHub's do the work.
 
-Several Macs can share the work, and each one can work for every project. Signing and uploads stay on GitHub's Macs: no signing keys go on ours.
+Several Macs can share the work, and each one can work for every project.
 
 - [Add a Mac](#add-a-mac): make your Mac available to our projects
 - [Add a project](#add-a-project): let a project use our Macs
@@ -12,15 +12,20 @@ Several Macs can share the work, and each one can work for every project. Signin
 | File | What it is |
 | --- | --- |
 | [ci-mac.mjs](ci-mac.mjs) | The program each Mac runs. It needs only Node.js, [Tart](https://tart.run) for virtual Macs, and [Softnet](https://github.com/cirruslabs/softnet) for the network block. |
+| [find.sh](find.sh) | What a project's workflow runs to wait for a Mac. Each project has a copy. |
 | [projects.json](projects.json) | The projects our Macs work for. |
 | [ci-mac.test.mjs](ci-mac.test.mjs) | Its tests: `node --test ci-mac/ci-mac.test.mjs` |
 
 ## What happens to a job
 
-1. The project's workflow has a job called **Find a Mac**, which waits up to three minutes for one of ours to answer.
-2. Every 15 seconds, the program on each Mac looks for such runs in all projects and takes the oldest. If there is enough memory and disk, it starts a copy of a prepared virtual Mac. From inside the copy, it tries to reach the Mac and the home network. If anything answers, it stops there.
-3. It registers a runner for one job of that run, and marks the commit with a status named after the run. The workflow sees the status and sends the job.
-4. When the job ends, the copy is deleted.
+1. The project's workflow has a job called **Find a Mac**, which waits up to three minutes for one of ours to answer. For a release, **Find a Mac to upload** does the same.
+2. Every 15 seconds, or every minute while it has a job, the program on each Mac looks for such runs in all projects. It takes uploads first, then the oldest.
+3. If the Mac is busy, or short of memory or disk, it says every three minutes that the run is in line. Tests then wait up to 45 minutes, and an upload as long as its workflow says. Ten minutes without a word sends them to GitHub's Macs.
+4. When there is room, the program starts a copy of a prepared virtual Mac. From inside the copy, it tries to reach the Mac and the home network. If anything answers, it stops there.
+5. It registers a runner for one job of that run, and marks the commit with a status named after the run. The workflow sees the status and sends the job. These statuses also show up among a pull request's checks, always as passed.
+6. When the job ends, the copy is deleted.
+
+The program stops a job when the Mac runs low on memory or disk.
 
 If a Mac goes away while it has a job, GitHub notices after about 10 minutes and uses its own. There is one gap: if it goes away in the seconds between answering and getting the job, GitHub keeps the job waiting for up to a day. The program takes it when it is back. Otherwise, cancel the run and start it again.
 
@@ -31,12 +36,24 @@ A test that fails on our Mac fails the run. It isn't tried again on GitHub's.
 Our repositories are public. A pull request from a fork can change a workflow and name any runner, so what a workflow says isn't enough. These keep strangers' code off our Macs:
 
 - **The runner group**, `ios-ci`, lets in one workflow file per project, as it is on `main`. GitHub enforces this, so a changed copy in a pull request gets no runner. The program checks the group before each job, and refuses if it lets in a workflow that isn't in `projects.json`, or doesn't let in the project it is about to work for.
-- **That workflow file** decides which runs may use our Macs. A fork can call the copy on `main`, but can't change what it checks.
-- **The program** starts a runner only for runs it trusts: `main`'s own commits and, where a project asks for it, pull requests that someone with write access opened from a branch in the repository. It never does so for forks, Dependabot's branches, or a pull request's run that a bot started.
-- **The virtual Mac** is new for each job, holds no keys and is cut off from the home network. This also covers the packages that a job installs.
+- **That workflow file** decides which runs may use our Macs, checks who opened a pull request, and lets a run use only the Mac that answered it. A fork can call the copy on `main`, but can't change what it checks.
+- **The program** starts a runner only for runs it trusts: `main`'s own commits and, where a project asks for it, pull requests from a branch in the repository. It never does so for forks, Dependabot's branches, or a pull request's run that a bot started.
+- **The virtual Mac** is new for each job, and is cut off from the home network, over IPv4 and IPv6. This also covers the packages that a job installs. The prepared one holds no keys.
 - **GitHub** asks for approval before it runs a workflow for anyone outside the organization. This is a setting in each repository.
 
 Never register a runner outside this group, and never add a workflow to it that isn't on `main`.
+
+Everyone who can push a branch to a project that lets in pull requests can run code in the virtual Mac.
+
+## Signing keys
+
+A project that uploads from our Macs sends its signing keys to them. Its tests never do, because they run in another virtual Mac.
+
+- **How they get here.** GitHub keeps them in an environment that only `main` may use, and sends them to the runner in the virtual Mac when the upload starts. They aren't in the prepared virtual Mac, and nobody copies them to ours.
+- **What can read them.** The upload job, the actions it uses, and Xcode. So can the Mac that it runs on: while the job runs, anyone with an account there that has the program's rights, and any program running as that account.
+- **Where they go.** They are deleted with the virtual Mac. The disk isn't wiped, so parts can stay in its free space until something else is written there. Turn on FileVault, or use an encrypted disk for `tartHome`, if someone could take the Mac or its disk.
+
+Any Mac in the group can get an upload of any project that its `only` setting lets in.
 
 ## Add a Mac
 
@@ -177,7 +194,7 @@ It says how long the job took and how much memory was in use. A virtual Mac has 
 
 ### 2. Put the tests in a file of their own
 
-Our Macs take jobs from this file only. Call it `app.yml`, and keep everything that needs a Mac but no secrets in it:
+Our Macs take jobs from this file only. Call it `app.yml`, and keep the project's tests in it:
 
 ```yaml
 name: App
@@ -205,7 +222,8 @@ jobs:
     # A pull request from a fork can call this file too, but can't change it. What may run on our Macs is decided here.
     if: >-
       !inputs.ours && inputs.runner == 'xcode-27'
-      || inputs.ours && github.repository == 'openwatersio/your-project' && github.ref == 'refs/heads/main'
+      || inputs.ours && inputs.runner == format('ci-mac-{0}-{1}', github.run_id, github.run_attempt)
+      && github.repository == 'openwatersio/your-project' && github.ref == 'refs/heads/main'
       && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
@@ -229,7 +247,7 @@ jobs:
 
 ### 3. Call it from the project's workflow
 
-The program looks for these names, so keep `Find a Mac` and `on our Mac` as they are.
+Copy [find.sh](find.sh) to the project's `scripts/ci-mac/find.sh`, and keep it executable. The program looks for these names, so keep `Find a Mac` and `on our Mac` as they are.
 
 ```yaml
   find-mac:
@@ -238,26 +256,24 @@ The program looks for these names, so keep `Find a Mac` and `on our Mac` as they
       vars.CI_MAC == 'on' && github.repository == 'openwatersio/your-project' && github.ref == 'refs/heads/main'
       && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 55
     permissions:
+      contents: read
       statuses: read
     outputs:
       label: ${{ steps.find.outputs.label }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
       - id: find
+        run: scripts/ci-mac/find.sh
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           LABEL: ci-mac-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          for _ in $(seq 1 18); do
-            if gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses?per_page=100" --jq '.[].context' | grep -qxF "$LABEL"; then
-              echo "label=$LABEL" | tee -a "$GITHUB_OUTPUT"
-              exit
-            fi
-            sleep 10
-          done
-          echo "None of our Macs has room, so GitHub's will do it."
+          # A pull request runs on a merge commit, which the Mac doesn't know about.
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
   app-ours:
     name: App on our Mac
@@ -290,7 +306,7 @@ The program looks for these names, so keep `Find a Mac` and `on our Mac` as they
           RESULT: ${{ needs.app-ours.outputs.result || needs.app.outputs.result }}
 ```
 
-Each run gets one job on our Macs. A project that tests on several devices runs them one after another in that job, or leaves some to GitHub's Macs.
+Each run gets one test job on our Macs. A project that tests on several devices runs them one after another in that job, or leaves some to GitHub's Macs.
 
 ### 4. Let it in
 
@@ -314,32 +330,106 @@ Do this in order. A Mac refuses every job while the group has a workflow that it
    gh variable set CI_MAC --repo openwatersio/your-project --body on
    ```
 
-To take a project out, go the other way: set `CI_MAC` to `off`, take its workflow and repository out of the group, and then out of `projects.json`.
+To take a project out, go the other way: set `CI_MAC` to `off`, take its workflow and repository out of the group, and then out of `projects.json`. If a Mac's `only` names it, take it out there before you update the program, which refuses a repository it doesn't know.
 
 ### Pull requests
 
 By default our Macs test only `main`. To let them test the team's pull requests too:
 
 - Add `"pullRequests": true` to the project in `projects.json`.
-- In `app.yml`, replace the last two lines of the `if` with the condition below. In `find-mac`, use the same condition without `inputs.ours &&`, and keep `vars.CI_MAC == 'on'`.
+- In `app.yml`, replace the last three lines of the `if` with the condition below. In `find-mac`, use the same condition from `github.repository` on, and keep `vars.CI_MAC == 'on'`.
 
   ```yaml
-      || inputs.ours && github.repository == 'openwatersio/your-project'
+      || inputs.ours && inputs.runner == format('ci-mac-{0}-{1}', github.run_id, github.run_attempt)
+      && github.repository == 'openwatersio/your-project'
       && (github.ref == 'refs/heads/main' && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
       || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.type == 'User' && !startsWith(github.head_ref, 'dependabot/'))
+      && github.event.pull_request.user.type == 'User' && github.event.sender.type == 'User')
   ```
 
-- In `app-ours`, call the copy on `main`, because that is the only one the group lets in: `uses: openwatersio/your-project/.github/workflows/app.yml@main`
+- In `app-ours`, call the copy on `main`, because that is the only one the group lets in: `uses: openwatersio/your-project/.github/workflows/app.yml@main`. This is an exception to [pinning workflows to a commit](../REPOSITORY_STANDARDS.md#dependencies-and-github-actions): a pinned one gets no runner.
 
-- Our Macs would test a pull request that changes `app.yml` with the steps from `main`. Send it to GitHub's Macs, which use its own. One of ours may still start a virtual Mac for it, and stops when nothing comes. In `find-mac`, add `pull-requests: read` to the permissions, `PR: ${{ github.event.pull_request.number }}` to `env`, and this before the loop:
+- Our Macs would test a pull request that changes `app.yml` with the steps from `main`. Send it to GitHub's Macs, which use its own. In `find-mac`, add `pull-requests: read` to the permissions, add `if: steps.own.outputs.changed != 'true'` to the last step, and put this before it:
 
-  ```bash
-  if [[ -n $PR ]] && gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' > files && grep -qxF .github/workflows/app.yml files; then
-    echo "This changes the tests' own workflow, so GitHub's Macs will do it."
-    exit
-  fi
+  ```yaml
+      - id: own
+        if: github.event_name == 'pull_request'
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' > "$RUNNER_TEMP/files"
+          if grep -qxF .github/workflows/app.yml "$RUNNER_TEMP/files"; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
   ```
+
+  One of our Macs may still start a virtual Mac for it, and stops when nothing comes.
+
+### Uploads
+
+Our Macs can also sign and upload releases, so that a release doesn't wait for GitHub to have a Mac. Read [Signing keys](#signing-keys) first. SignalK does this, in [ios-app.yml](https://github.com/openwatersio/signalk-ui/blob/main/.github/workflows/ios-app.yml) and [nightly.yml](https://github.com/openwatersio/signalk-ui/blob/main/.github/workflows/nightly.yml).
+
+1. Put the signing keys in an environment that only `main` may use, under **Settings > Environments** in the repository.
+2. Add the upload to `app.yml` as a second job, because the group lets in only that file. It needs an input that says to upload, such as `upload`, and the `test` job must not run when that is set. Its `if` allows only `main`, and only a schedule or a run started by hand:
+
+   ```yaml
+     upload:
+       name: Upload
+       if: >-
+         inputs.upload && inputs.runner == (inputs.ours && format('ci-mac-{0}-{1}-upload', github.run_id, github.run_attempt) || 'xcode-27')
+         && github.repository == 'openwatersio/your-project' && github.ref == 'refs/heads/main'
+         && contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
+       runs-on: ${{ inputs.runner }}
+       timeout-minutes: 45
+       continue-on-error: ${{ inputs.ours }}
+       environment: testflight
+   ```
+
+   End it with the same `result` step as the tests, and make the workflow's own `result` `${{ jobs.test.outputs.result || jobs.upload.outputs.result }}`. Declare the keys under `workflow_call: secrets:`. Install no packages in this job, because they could read the keys.
+
+3. In the workflow that releases, wait for a Mac with a label of its own, which ends in `-upload`. Keep both names as they are:
+
+   ```yaml
+     find-upload-mac:
+       name: Find a Mac to upload
+       if: vars.CI_MAC == 'on'
+       runs-on: ubuntu-latest
+       timeout-minutes: 190
+       permissions:
+         contents: read
+         statuses: read
+       outputs:
+         label: ${{ steps.find.outputs.label }}
+       steps:
+         - uses: actions/checkout@v7.0.1
+           with:
+             persist-credentials: false
+
+         - id: find
+           run: scripts/ci-mac/find.sh
+           env:
+             GH_TOKEN: ${{ github.token }}
+             LABEL: ci-mac-${{ github.run_id }}-${{ github.run_attempt }}-upload
+             COMMIT: ${{ github.sha }}
+             # How many seconds to wait in line at most.
+             LINE: 10800
+
+     upload-ours:
+       name: Upload on our Mac
+       needs: find-upload-mac
+       if: needs.find-upload-mac.outputs.label == format('ci-mac-{0}-{1}-upload', github.run_id, github.run_attempt)
+       permissions:
+         contents: read
+       uses: ./.github/workflows/app.yml
+       with:
+         runner: ${{ needs.find-upload-mac.outputs.label }}
+         ours: true
+         upload: true
+       secrets:
+         SIGNING_P12: ${{ secrets.SIGNING_P12 }}
+   ```
+
+   Pass every key by name. Add a job for GitHub's Macs that runs when this one has no `result`, as `app` does for the tests. Fail the run on a `result` of `failure`, because Apple may already have that build number. If our Mac goes away after Apple got the build, Apple refuses the one from GitHub's Mac, and the run fails. Start a new run then, with a new number.
+4. Add the workflow that releases to the project's `callers` in `projects.json`, and [update the program](#look-after-a-mac) on every Mac before the workflows merge.
 
 ## Move Slackwater
 
@@ -363,7 +453,8 @@ Follow [Add a project](#add-a-project) and [Pull requests](#pull-requests), with
 
    - Copy `CI_XCODE_VERSION` and `CI_SIM_OS` into its own `env`. A called workflow doesn't get the caller's.
    - Add `actions/setup-node` with `node-version-file: mise.toml`, because the virtual Mac has no Node.js.
-   - Leave out **Clean the slot**, **Installed runner scripts match the checkout**, **Name the slot's device** and the step after it that warms up that device, and everything else that uses `SLACKWATER_CI_SLOT`.
+   - Leave out **Clean the slot**, **Installed runner scripts match the checkout**, **Name the slot's device** and the step after it that warms up that device.
+   - Keep **Localization completeness** and **Build**. In both, use `$RUNNER_TEMP/SourcePackages` for the folder that has `SLACKWATER_CI_SLOT` in its path.
    - Run `scripts/test.sh` without `--full`, also in the step that tries failed tests again, so that it tests only an iPhone. Set `SLACKWATER_SIMS: iPhone 17` and keep `SLACKWATER_SIM_OS`, which picks the pinned iOS.
 
 3. **`ci.yml`.** Replace the `route` and `studio` jobs with `find-mac` and `app-ours`:
@@ -380,7 +471,7 @@ Follow [Add a project](#add-a-project) and [Pull requests](#pull-requests), with
    { "repo": "openwatersio/slackwater-ios", "workflow": "app.yml", "callers": ["ci.yml"], "pullRequests": true, "minutes": 90, "xcode": "27.1" }
    ```
 
-5. **Switch over.** Set `CI_STUDIO` to `off` before the new workflow merges, so that nothing waits for the old runners. Then follow [Let it in](#4-let-it-in). The first test is a pull request opened after that. `nightly.yml` stays as it is, because it signs the app.
+5. **Switch over.** Set `CI_STUDIO` to `off` before the new workflow merges, so that nothing waits for the old runners. Then follow [Let it in](#4-let-it-in). The first test is a pull request opened after that. `nightly.yml` stays as it is at first. Its upload can move afterwards, as in [Uploads](#uploads).
 
 6. **Remove the old runners** after a pull request has passed on our Macs and a push to `main` on GitHub's. On the Mac that has them, for each slot (two, unless it was installed with more):
 
@@ -398,7 +489,7 @@ Follow [Add a project](#add-a-project) and [Pull requests](#pull-requests), with
 
 ## Look after a Mac
 
-**Pause it.** It finishes the job it has, and takes no more until you delete the file:
+**Pause it.** It finishes the job it has, and takes no more until you delete the file. Runs that are in line go to GitHub's Macs after ten minutes, unless another of ours takes them:
 
 ```bash
 touch ~/.config/ci-mac/paused
@@ -416,7 +507,7 @@ launchctl bootout gui/$(id -u)/io.openwaters.ci-mac
 gh variable set CI_MAC --repo openwatersio/your-project --body off
 ```
 
-**Update the program.** It runs from its own copy, so a change here reaches a Mac only when someone runs this there. Read what changed first. It refuses while a job is running: pause the Mac, and try again when the job has ended.
+**Update the program.** It runs from its own copy, so a change here reaches a Mac only when someone runs this there. Read what changed first. When [find.sh](find.sh) changes, update its copy in each project too, because the program and it have to agree. It refuses while a job is running: pause the Mac, and try again when the job has ended.
 
 ```bash
 cd ~/openwaters-ci && git pull && node ci-mac/ci-mac.mjs install
@@ -435,7 +526,8 @@ cd ~/openwaters-ci && git pull && node ci-mac/ci-mac.mjs install
 
 | What you see | What to do |
 | --- | --- |
-| `Leaving … for now` | The Mac has no room. The run goes to GitHub's Macs after three minutes. |
+| `Leaving … for now` | The Mac has no room. The run waits in line, and goes to GitHub's Macs when it has waited long enough. |
+| `Stopping …` | The Mac ran low on memory or disk during a job. GitHub's Macs do it again. Close other programs, or see `limitMB`. |
 | `Can't work for …` | The reason follows. For `401`, make a new token. For `403` or `404`, see whether the token covers that repository. For the runner group, see the next rows. |
 | `The runner group … lets in …` | The group has a workflow that this Mac's list doesn't. Update the program, or take the workflow out of the group. |
 | `The runner group … does not …` | Finish [Let it in](#4-let-it-in) for that project. |

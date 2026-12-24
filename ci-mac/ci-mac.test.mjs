@@ -1,7 +1,11 @@
 // Run with: node --test ci-mac/ci-mac.test.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, it, mock } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   checkNetwork,
   DEFAULTS,
@@ -11,10 +15,13 @@ import {
   isOurs,
   isPromised,
   labelFor,
+  Line,
   noRoom,
   readProjects,
   softnetArguments,
+  tooMuch,
   totalMB,
+  WORK,
   workflowOf
 } from './ci-mac.mjs'
 
@@ -94,6 +101,7 @@ describe('readProjects', () => {
     assert.throws(() => read([{ ...plain, repo: 'someone/signalk-ui' }]), /not a repository/)
     for (const callers of [[], 'ci.yml', undefined]) assert.throws(() => read([{ ...plain, callers }]), /callers/)
     assert.throws(() => read([{ ...plain, xcode: 27.1 }]), /quotes/)
+    assert.throws(() => read([{ ...plain, pullRequests: 'true' }]), /true or false/)
     for (const minutes of ['90', 0, 1.5]) assert.throws(() => read([{ ...plain, minutes }]), /minutes/)
     assert.throws(() => read([plain], ['openwatersio/typo']), /not in projects.json/)
   })
@@ -109,6 +117,15 @@ describe('what a run needs', () => {
     assert(isAsking([{ name: 'Test iOS / Find a Mac', status: 'queued' }]))
     assert(!isAsking([{ name: 'Find a Mac', status: 'completed' }]))
     assert(!isAsking([{ name: 'Check pins', status: 'in_progress' }]))
+  })
+
+  it('tells an upload from a test', () => {
+    const asks = [{ name: 'Find a Mac to upload', status: 'in_progress' }]
+    const waits = [{ name: 'Upload on our Mac / Upload', status: 'queued' }]
+    assert.deepEqual([isAsking(asks, 'upload'), isAsking(asks)], [true, false])
+    assert.deepEqual([isPromised(waits, 'upload'), isPromised(waits)], [true, false])
+    assert(!isAsking([{ name: 'Test iOS / Find a Mac', status: 'queued' }], 'upload'))
+    assert(!isPromised([{ name: 'App on our Mac / Test', status: 'queued' }], 'upload'))
   })
 
   it('still needs the Mac it was promised', () => {
@@ -153,6 +170,14 @@ describe('noRoom', () => {
   })
 })
 
+it('stops a job that takes too much memory or disk', () => {
+  const limits = { ...DEFAULTS, limitMB: 30_000 }
+  assert.equal(tooMuch({ usedMB: 30_000, freeGB: 10 }, limits), undefined)
+  assert.match(tooMuch({ usedMB: 30_001, freeGB: 10 }, limits), /memory/)
+  assert.match(tooMuch({ usedMB: 30_000, freeGB: 9 }, limits), /disk/)
+  assert.match(tooMuch({ usedMB: 30_000, freeGB: NaN }, limits), /disk/)
+})
+
 describe('checkNetwork', () => {
   const home = ['192.168.1.1', '192.168.1.20', '192.168.64.1']
   const answers = async (_, port) => port === 22
@@ -190,47 +215,133 @@ describe('checkNetwork', () => {
 
 describe('waiting', () => {
   const inGroup = { id: 3, name: 'ios-ci', allows_public_repositories: true, restricted_to_workflows: true }
-  const waiting = (job, tried, { projects = config.projects, broken, letsIn = projects } = {}) => {
+  const waiting = async (job, tried, { projects = config.projects, broken, letsIn = projects, more = [], again } = {}) => {
     mock.method(globalThis, 'fetch', async (url) => {
       if (broken && url.includes(broken)) return new Response('no', { status: 403 })
       if (url.includes('/runner-groups'))
         return Response.json({ runner_groups: [{ ...inGroup, selected_workflows: letsIn.map(workflowOf) }] })
-      if (url.includes('/jobs?')) return Response.json({ jobs: [job] })
+      if (url.includes('/jobs?')) return Response.json({ jobs: [job, ...(url.includes('/51/') ? more : [])] })
       const queued = url.endsWith('=queued')
       if (url.includes(other.repo)) return Response.json({ workflow_runs: queued ? [{ ...pull, id: 45 }] : [] })
       const strangers = { ...push, id: 30, event: 'pull_request', head_repository: { full_name: 'someone/signalk-ui' } }
       return Response.json({ workflow_runs: queued ? [{ ...push, id: 40 }] : [push, strangers] })
     })
-    mock.method(console, 'log', () => {})
-    return new GitHub({ ...config, projects }, 'token').waiting(new Map(tried))
+    const said = []
+    mock.method(console, 'log', (...words) => said.push(words.join(' ')))
+    const github = new GitHub({ ...config, projects }, 'token')
+    const found = await github.waiting(new Map(tried))
+    if (again) {
+      await github.waiting(new Map(tried))
+      return said
+    }
+    return found.map((one) => one.label)
   }
   const asking = { name: 'Find a Mac', status: 'in_progress' }
   const promised = { name: 'iOS app on our Mac / Test', status: 'queued' }
 
   it('takes the oldest of all projects first, and one that only asks once', async () => {
-    assert.equal((await waiting(asking)).id, 40)
-    const next = await waiting(asking, [['ci-mac-40-2', 1]])
-    assert.deepEqual([next.id, next.project.repo], [45, other.repo])
-    assert.equal(await waiting({ ...asking, status: 'completed' }), undefined)
+    assert.deepEqual(await waiting(asking), ['ci-mac-40-2', 'ci-mac-45-2', 'ci-mac-51-2'])
+    assert.deepEqual(await waiting(asking, [['ci-mac-40-2', 1]]), ['ci-mac-45-2', 'ci-mac-51-2'])
+    assert.deepEqual(await waiting({ ...asking, status: 'completed' }), [])
+  })
+
+  it('takes an upload before older tests', async () => {
+    const more = [{ name: 'Find a Mac to upload', status: 'in_progress' }]
+    assert.equal((await waiting(asking, [], { more }))[0], 'ci-mac-51-2-upload')
   })
 
   it('tries one that was promised a Mac three times', async () => {
-    assert.equal((await waiting(promised, [['ci-mac-40-2', 2]])).id, 40)
-    assert.equal((await waiting(promised, [['ci-mac-40-2', 3]])).id, 45)
+    assert.equal((await waiting(promised, [['ci-mac-40-2', 2]]))[0], 'ci-mac-40-2')
+    assert.equal((await waiting(promised, [['ci-mac-40-2', 3]]))[0], 'ci-mac-45-2')
   })
 
   it('leaves out the projects this Mac is not meant for', async () => {
-    assert.equal((await waiting(asking, [], { projects: [{ ...project, here: false }, other] })).id, 45)
+    assert.deepEqual(await waiting(asking, [], { projects: [{ ...project, here: false }, other] }), ['ci-mac-45-2'])
   })
 
   it('goes on when the group does not let one project in', async () => {
-    assert.equal((await waiting(promised, [], { letsIn: [other] })).id, 45)
-    assert.equal(await waiting(promised, [], { broken: '/runner-groups' }), undefined)
+    assert.deepEqual(await waiting(promised, [], { letsIn: [other] }), ['ci-mac-45-2'])
+    assert.deepEqual(await waiting(promised, [], { broken: '/runner-groups' }), [])
   })
 
-  it('goes on when one project cannot be read', async () => {
-    assert.equal((await waiting(asking, [], { broken: repo })).id, 45)
-    assert.equal((await waiting(asking, [], { broken: `${repo}/actions/runs/40/` })).id, 45)
+  it('says once that a run cannot be read, though others in its project can', async () => {
+    const said = await waiting(asking, [], { broken: `${repo}/actions/runs/40/`, again: true })
+    assert.equal(said.filter((each) => each.includes(repo)).length, 1)
+  })
+
+  it('goes on when one project or run cannot be read', async () => {
+    assert.deepEqual(await waiting(asking, [], { broken: repo }), ['ci-mac-45-2'])
+    assert.deepEqual(await waiting(asking, [], { broken: `${repo}/actions/runs/40/` }), ['ci-mac-45-2', 'ci-mac-51-2'])
+  })
+})
+
+it('tells each run in line every three minutes, whatever happens to the others', async () => {
+  const said = []
+  const complain = mock.fn()
+  const inLine = async (one) => {
+    said.push(one.label)
+    if (one.label === 'b') throw new Error('no')
+  }
+  const line = new Line({ inLine, complain })
+  const waiting = ['a', 'b', 'c'].map((label) => ({ label, each: { project } }))
+  await line.update(waiting, 'a', 1e9)
+  await line.update(waiting, 'a', 1e9 + 60_000)
+  assert.deepEqual(said, ['b', 'c'])
+  assert.equal(complain.mock.callCount(), 1)
+  await line.update(waiting, undefined, 1e9 + 3 * 60_000)
+  assert.deepEqual(said, ['b', 'c', 'a', 'b', 'c'])
+})
+
+describe('find.sh', () => {
+  /** Each answer is the list of statuses that GitHub gives next, newest first. The last one repeats. */
+  const find = (answers, env = {}) => {
+    const folder = mkdtempSync(join(tmpdir(), 'find-'))
+    try {
+      answers.forEach((answer, index) => writeFileSync(join(folder, `${index}`), answer.join('\n')))
+      const gh = `#!/bin/bash
+cd '${folder}'; n=$(cat n 2>/dev/null || echo 0); echo $((n + 1)) > n
+[ -f "$n" ] || n=${answers.length - 1}
+cat "$n"`
+      writeFileSync(join(folder, 'gh'), gh)
+      chmodSync(join(folder, 'gh'), 0o755)
+      return execFileSync(fileURLToPath(new URL('find.sh', import.meta.url)), {
+        encoding: 'utf8',
+        env: {
+          PATH: `${folder}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: repo,
+          GITHUB_OUTPUT: join(folder, 'output'),
+          COMMIT: 'abc',
+          LABEL: 'ci-mac-5-1',
+          PAUSE: '0.1',
+          ANSWER: '10',
+          LINE: '60',
+          SILENCE: '10',
+          ...env
+        }
+      })
+    } finally {
+      rmSync(folder, { recursive: true })
+    }
+  }
+
+  const line = (id) => [`ci-mac-5-1-line ${id}`]
+
+  it('gives the label of a Mac that is ready, before or after waiting in line', () => {
+    assert.match(find([[], ['ci-mac-5-1 9']]), /label=ci-mac-5-1\n/)
+    assert.match(find([line(1), line(1), ['ci-mac-5-1 9', ...line(1)]]), /label=ci-mac-5-1\n/)
+  })
+
+  it('goes on waiting while the Mac says so', () => {
+    // A new word every second for five seconds, where three without one would be too long.
+    const again = [1, 2, 3, 4, 5].flatMap((id) => [line(id), line(id)])
+    assert.match(find([...again, ['ci-mac-5-1 9']], { PAUSE: '0.5', SILENCE: '3' }), /label=/)
+  })
+
+  it('goes to GitHub when no Mac answers, one goes quiet, or it takes too long', () => {
+    assert.doesNotMatch(find([['ci-mac-5-1-upload 8', 'ci-mac-51-1 7']], { ANSWER: '1' }), /label=/)
+    assert.doesNotMatch(find([line(1)], { SILENCE: '1' }), /label=/)
+    const endless = Array.from({ length: 200 }, (_, id) => line(id))
+    assert.doesNotMatch(find(endless, { LINE: '2' }), /label=/)
   })
 })
 
@@ -298,10 +409,14 @@ it('blocks this Mac and every private network', () => {
 
 it('agrees with the guide on names', () => {
   const guide = readFileSync(new URL('README.md', import.meta.url), 'utf8')
-  assert(guide.includes('name: Find a Mac\n'))
-  assert.match(guide, /name: .* on our Mac\n/)
-  assert(guide.includes("format('ci-mac-{0}-{1}', github.run_id, github.run_attempt)"))
-  const label = guide.match(/LABEL: (.+)/)[1]
-  const filled = label.replace('${{ github.run_id }}', push.id).replace('${{ github.run_attempt }}', push.run_attempt)
-  assert.equal(filled, labelFor(push))
+  const names = [...guide.matchAll(/^ *name: (.+)$/gm)].map(([, name]) => name)
+  const labels = [...guide.matchAll(/LABEL: (.+)/g)].map(([, label]) =>
+    label.replace('${{ github.run_id }}', push.id).replace('${{ github.run_attempt }}', push.run_attempt)
+  )
+  for (const [work, { asks, runs, suffix }] of Object.entries(WORK)) {
+    assert(names.some((name) => asks.test(name)), `${asks}`)
+    assert(names.some((name) => runs.test(name)), `${runs}`)
+    assert(labels.includes(labelFor(push, work)), work)
+    assert(guide.includes(`format('ci-mac-{0}-{1}${suffix}', github.run_id, github.run_attempt)`))
+  }
 })

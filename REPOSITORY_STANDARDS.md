@@ -242,7 +242,7 @@ Commit shared schemes, test plans, the app's `Package.resolved`, and any file-ba
 
 Use a committed mise configuration for development tool dependencies and their versions. Follow the [Node toolchain guidance](#node-toolchains) for sharing Node pins with CI and deciding when a mise action is needed. Swift Package Manager manages Swift package dependencies; mise manages development tools. Use the selected Xcode's Swift compiler and Apple SDKs for app builds, and document the tested Xcode version and selection in `CONTRIBUTING.md` and CI.
 
-Tests that need a Mac but no secrets can run on [our own Macs](ci-mac/README.md), with GitHub's as the fallback. Don't register a runner outside that setup, because the repositories are public. Signing and uploads run on GitHub's Macs.
+Tests that need a Mac can run on [our own Macs](ci-mac/README.md), with GitHub's as the fallback, and so can signing and uploads from `main`. Don't register a runner outside that setup, because the repositories are public.
 
 ## npm packages and trusted publishing
 
