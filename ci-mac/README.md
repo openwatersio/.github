@@ -436,6 +436,7 @@ cd ~/openwaters-ci && git pull && node ci-mac/ci-mac.mjs install
 | What you see | What to do |
 | --- | --- |
 | `Leaving … for now` | The Mac has no room. The run goes to GitHub's Macs after three minutes. |
+| `Can't work for …` | The reason follows. For `401`, make a new token. For `403` or `404`, see whether the token covers that repository. For the runner group, see the next rows. |
 | `The runner group … lets in …` | The group has a workflow that this Mac's list doesn't. Update the program, or take the workflow out of the group. |
 | `The runner group … does not …` | Finish [Let it in](#4-let-it-in) for that project. |
 | `Too few places … answered` | Turn on Remote Login or Screen Sharing. |

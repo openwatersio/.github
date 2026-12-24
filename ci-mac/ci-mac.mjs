@@ -388,13 +388,16 @@ export class GitHub {
       if (!isPromised(jobs) && (tried || !isAsking(jobs))) continue
       // Here, so that a group that isn't right yet costs the run no try, and doesn't hold up other projects.
       const group = await this.group(each.project).catch((error) => void this.complain(each.project, error))
-      if (group) return each
+      if (!group) continue
+      // So that the same mistake is said again if it comes back.
+      this.complaints.delete(each.project.repo)
+      return each
     }
   }
 
   /** Says what is wrong with a project once, not every 15 seconds. */
   complain({ repo }, { message }) {
-    if (this.complaints.get(repo) !== message) log(`Leaving ${repo} for now: ${message}`)
+    if (this.complaints.get(repo) !== message) log(`Can't work for ${repo}: ${message}`)
     this.complaints.set(repo, message)
     return []
   }
