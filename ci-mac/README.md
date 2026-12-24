@@ -329,7 +329,51 @@ A pull request that changes `app.yml` is then tested on our Macs with the steps 
 
 ## Move Slackwater
 
-SLACKWATER_PLACEHOLDER
+[slackwater-ios](https://github.com/openwatersio/slackwater-ios) has [its own runners](https://github.com/openwatersio/slackwater-ios/blob/main/scripts/ci-runner/README.md), which run jobs directly on a Mac as the person who is logged in. A job there can read that person's files, including the token that registers the runners. Here a job gets a virtual Mac with nothing in it.
+
+Its fast tests, on an iPhone, pass in a virtual Mac with 8 GB of memory and Xcode 27.3: 1,831 tests in 56 minutes, with the build. That is about as long as they take on the Mac itself. While they run, that Mac takes nothing else, so other projects' jobs go to another Mac of ours or to GitHub's.
+
+Follow [Add a project](#add-a-project) and [Pull requests](#pull-requests), with these differences:
+
+1. **Xcode.** Slackwater pins Xcode 27.1 and iOS 27.0 in `ci.yml`, as `CI_XCODE_VERSION` and `CI_SIM_OS`. On each Mac that works for it, [prepare a virtual Mac](#4-prepare-the-virtual-mac) from the `27.1` image, called `ci-mac-27.1`. Check that it has the iOS 27.0 simulator with `xcrun simctl list runtimes`, and add this to `config.json`:
+
+   ```json
+   "bases": { "openwatersio/slackwater-ios": "ci-mac-27.1" }
+   ```
+
+   A Mac that shouldn't work for Slackwater lists its other projects in `only`.
+
+2. **`app.yml`.** Start from the `studio` job in `ci.yml`, for the iPhone only. Set `timeout-minutes: 90`. Leave out what only the old runners need: **Clean the slot**, **Installed runner scripts match the checkout** and **Name the slot's device**, the simulator warm-up that uses that device, and everything that reads `SLACKWATER_CI_SLOT`. Add `actions/setup-node` with `node-version-file: mise.toml`, because the virtual Mac has no Node.js. Without `SLACKWATER_SIMS`, `scripts/test.sh` makes its own simulator, and runs two at a time in 8 GB.
+
+   On GitHub's Macs the suite is split over several jobs, so `app.yml` is only for ours here. Take `!inputs.ours && inputs.runner == 'xcode-27'` out of its `if`.
+
+3. **`ci.yml`.** Replace the `route` and `studio` jobs with `find-mac` and `app-ours`, which also need `changes` and its `app` output. Keep the `build` and `app` jobs, which split the tests over several of GitHub's Macs:
+
+   - They run when `!cancelled()`, the app changed, and `app-ours` has no `result`.
+   - On a push to `main`, the iPad's part of `app` always runs on GitHub's Macs, because both devices would take two hours in one job.
+   - **Required checks** passes when the result of `app-ours` is `success`, or `build` and `app` both succeed. On a push to `main`, it also needs the iPad's part.
+
+4. **`projects.json`.**
+
+   ```json
+   { "repo": "openwatersio/slackwater-ios", "workflow": "app.yml", "callers": ["ci.yml"], "pullRequests": true, "minutes": 90 }
+   ```
+
+5. **Switch over.** Set `CI_STUDIO` to `off` before the new workflow merges, so that nothing waits for the old runners. Then follow [Let it in](#4-let-it-in). `nightly.yml` stays as it is, because it signs the app.
+
+6. **Remove the old runners** after a push to `main` and a pull request have both passed on the new setup. On the Mac that has them, for each slot (two, unless it was installed with more):
+
+   ```bash
+   for slot in 1 2; do launchctl bootout gui/$(id -u)/io.openwaters.slackwater.ci-runner.$slot; rm ~/Library/LaunchAgents/io.openwaters.slackwater.ci-runner.$slot.plist; done
+   ```
+
+   Then remove `studio-1` and `studio-2` in the repository's **Settings > Actions > Runners**, delete their token on GitHub, and delete it from the Mac:
+
+   ```bash
+   security delete-generic-password -s slackwater-ci-runner -a runner
+   ```
+
+   Delete `~/actions-runner/studio-1` and `studio-2`, and the `SlackwaterCI-` simulators in Xcode. In the repository, delete `scripts/ci-runner`, its tests in `ci.yml`, the checks of those scripts in `scripts/test-shards.test.rb`, the `studio` label in `.github/actionlint.yaml` and the `CI_STUDIO` variable.
 
 ## Look after a Mac
 
