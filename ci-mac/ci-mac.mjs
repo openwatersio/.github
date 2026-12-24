@@ -125,6 +125,7 @@ export function readProjects(text, { org, only, base, bases }) {
     if (!each.repo?.startsWith(`${org}/`)) throw new Error(`${each.repo} is not a repository of ${org}.`)
     if (!each.workflow || !Array.isArray(each.callers) || !each.callers.length)
       throw new Error(`${each.repo} needs a workflow and a list of callers.`)
+    if (each.xcode !== undefined && typeof each.xcode !== 'string') throw new Error(`${each.repo} needs its xcode in quotes.`)
     if (each.minutes !== undefined && !(Number.isInteger(each.minutes) && each.minutes > 0))
       throw new Error(`${each.repo} needs a whole number of minutes.`)
   }
@@ -384,13 +385,16 @@ export class GitHub {
       const tried = tries.get(labelFor(each)) ?? 0
       if (tried === 3) continue
       const jobs = await this.jobs(each).catch((error) => this.complain(each.project, error))
-      if (isPromised(jobs) || (isAsking(jobs) && !tried)) return each
+      if (!isPromised(jobs) && (tried || !isAsking(jobs))) continue
+      // Here, so that a group that isn't right yet costs the run no try, and doesn't hold up other projects.
+      const group = await this.group(each.project).catch((error) => void this.complain(each.project, error))
+      if (group) return each
     }
   }
 
   /** Says what is wrong with a project once, not every 15 seconds. */
   complain({ repo }, { message }) {
-    if (this.complaints.get(repo) !== message) log(`Could not read the runs of ${repo}: ${message}`)
+    if (this.complaints.get(repo) !== message) log(`Leaving ${repo} for now: ${message}`)
     this.complaints.set(repo, message)
     return []
   }
@@ -572,7 +576,6 @@ async function serve(config) {
         if (reason) last = labelFor(each) + 'busy'
         else {
           tries.set(labelFor(each), (tries.get(labelFor(each)) ?? 0) + 1)
-          await github.group(each.project)
           log(`Taking ${labelFor(each)} from ${each.project.repo}.`)
           clean = false
           await takeJob(config, github, each).catch(async (error) => {

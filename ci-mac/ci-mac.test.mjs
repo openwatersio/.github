@@ -93,6 +93,7 @@ describe('readProjects', () => {
   it('refuses a mistake', () => {
     assert.throws(() => read([{ ...plain, repo: 'someone/signalk-ui' }]), /not a repository/)
     for (const callers of [[], 'ci.yml', undefined]) assert.throws(() => read([{ ...plain, callers }]), /callers/)
+    assert.throws(() => read([{ ...plain, xcode: 27.1 }]), /quotes/)
     for (const minutes of ['90', 0, 1.5]) assert.throws(() => read([{ ...plain, minutes }]), /minutes/)
     assert.throws(() => read([plain], ['openwatersio/typo']), /not in projects.json/)
   })
@@ -188,9 +189,12 @@ describe('checkNetwork', () => {
 })
 
 describe('waiting', () => {
-  const waiting = (job, tried, { projects = config.projects, broken } = {}) => {
+  const inGroup = { id: 3, name: 'ios-ci', allows_public_repositories: true, restricted_to_workflows: true }
+  const waiting = (job, tried, { projects = config.projects, broken, letsIn = projects } = {}) => {
     mock.method(globalThis, 'fetch', async (url) => {
       if (broken && url.includes(broken)) return new Response('no', { status: 403 })
+      if (url.includes('/runner-groups'))
+        return Response.json({ runner_groups: [{ ...inGroup, selected_workflows: letsIn.map(workflowOf) }] })
       if (url.includes('/jobs?')) return Response.json({ jobs: [job] })
       const queued = url.endsWith('=queued')
       if (url.includes(other.repo)) return Response.json({ workflow_runs: queued ? [{ ...pull, id: 45 }] : [] })
@@ -217,6 +221,11 @@ describe('waiting', () => {
 
   it('leaves out the projects this Mac is not meant for', async () => {
     assert.equal((await waiting(asking, [], { projects: [{ ...project, here: false }, other] })).id, 45)
+  })
+
+  it('goes on when the group does not let one project in', async () => {
+    assert.equal((await waiting(promised, [], { letsIn: [other] })).id, 45)
+    assert.equal(await waiting(promised, [], { broken: '/runner-groups' }), undefined)
   })
 
   it('goes on when one project cannot be read', async () => {

@@ -332,7 +332,7 @@ By default our Macs test only `main`. To let them test the team's pull requests 
 
 - In `app-ours`, call the copy on `main`, because that is the only one the group lets in: `uses: openwatersio/your-project/.github/workflows/app.yml@main`
 
-- Our Macs would test a pull request that changes `app.yml` with the steps from `main`. Send it to GitHub's Macs, which use its own. In `find-mac`, add `pull-requests: read` to the permissions, `PR: ${{ github.event.pull_request.number }}` to `env`, and this before the loop:
+- Our Macs would test a pull request that changes `app.yml` with the steps from `main`. Send it to GitHub's Macs, which use its own. One of ours may still start a virtual Mac for it, and stops when nothing comes. In `find-mac`, add `pull-requests: read` to the permissions, `PR: ${{ github.event.pull_request.number }}` to `env`, and this before the loop:
 
   ```bash
   if [[ -n $PR ]] && gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' > files && grep -qxF .github/workflows/app.yml files; then
