@@ -94,16 +94,16 @@ cd "$(mktemp -d)" && curl -fsSLO https://github.com/cirruslabs/softnet/releases/
 The download is about 80 GB on disk. Choose the Xcode version that the projects need from [Cirrus Labs' images](https://github.com/cirruslabs/macos-image-templates), and name the copy after it.
 
 ```bash
-alias tart=~/Applications/tart.app/Contents/MacOS/tart
+export PATH=~/Applications/tart.app/Contents/MacOS:$PATH
 tart clone ghcr.io/cirruslabs/macos-golden-gate-xcode:27.3 ci-mac-27.3
 tart set ci-mac-27.3 --memory 8192 --cpu 6
 tart run --no-graphics ci-mac-27.3
 ```
 
-`tart run` keeps going until the virtual Mac is shut down. In a second terminal, install the iOS simulator if the image has none, then shut it down:
+The first line lets this terminal find `tart`, so run it in any other terminal where you use `tart`. `tart run` keeps going until the virtual Mac is shut down. In a second terminal, install the iOS simulator if the image has none, then shut it down:
 
 ```bash
-alias tart=~/Applications/tart.app/Contents/MacOS/tart
+export PATH=~/Applications/tart.app/Contents/MacOS:$PATH
 tart exec ci-mac-27.3 bash -lc 'xcrun simctl list devices available | grep iPhone || xcodebuild -downloadPlatform iOS'
 tart stop ci-mac-27.3
 ```
